@@ -1,0 +1,134 @@
+import pandas as pd
+import numpy as np
+
+from sklearn.model_selection import StratifiedKFold, cross_validate, cross_val_predict
+from sklearn.preprocessing import LabelEncoder
+from sklearn.feature_selection import VarianceThreshold, SelectKBest, mutual_info_classif
+from sklearn.pipeline import Pipeline
+from sklearn.ensemble import RandomForestClassifier, ExtraTreesClassifier, VotingClassifier
+from sklearn.metrics import classification_report, confusion_matrix, roc_auc_score
+
+df = pd.read_csv("data (1).csv")
+
+print("Shape:", df.shape)
+print("\nFirst 5 rows:")
+print(df.head())
+
+print("\nClass distribution:")
+print(df["Class"].value_counts())
+
+print("\nMissing values:")
+print(df.isnull().sum().sum())
+
+X = df.drop(columns=["Class"])
+y_raw = df["Class"]
+
+# Encode target
+le = LabelEncoder()
+y = le.fit_transform(y_raw)
+
+print("\nEncoded classes:")
+for i, c in enumerate(le.classes_):
+    print(i, "->", c)
+
+
+k = 50  # number of selected features
+
+rf_pipe = Pipeline([
+    ("var", VarianceThreshold()),
+    ("sel", SelectKBest(score_func=mutual_info_classif, k=k)),
+    ("model", RandomForestClassifier(
+        n_estimators=100,
+        random_state=42,
+        class_weight="balanced",
+        n_jobs=1,
+        max_features="sqrt"
+    ))
+])
+
+et_pipe = Pipeline([
+    ("var", VarianceThreshold()),
+    ("sel", SelectKBest(score_func=mutual_info_classif, k=k)),
+    ("model", ExtraTreesClassifier(
+        n_estimators=100,
+        random_state=42,
+        class_weight="balanced",
+        n_jobs=1,
+        max_features="sqrt"
+    ))
+])
+
+vote_pipe = Pipeline([
+    ("var", VarianceThreshold()),
+    ("sel", SelectKBest(score_func=mutual_info_classif, k=k)),
+    ("model", VotingClassifier(
+        estimators=[
+            ("rf", RandomForestClassifier(
+                n_estimators=80,
+                random_state=42,
+                class_weight="balanced",
+                n_jobs=1,
+                max_features="sqrt"
+            )),
+            ("et", ExtraTreesClassifier(
+                n_estimators=80,
+                random_state=42,
+                class_weight="balanced",
+                n_jobs=1,
+                max_features="sqrt"
+            ))
+        ],
+        voting="soft",
+        n_jobs=1
+    ))
+])
+
+
+cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+
+scoring = {
+    "accuracy": "accuracy",
+    "precision": "precision",
+    "recall": "recall",
+    "f1": "f1",
+    "roc_auc": "roc_auc",
+    "bal_acc": "balanced_accuracy"
+}
+
+for name, pipe in [("Random Forest", rf_pipe), ("Extra Trees", et_pipe), ("Voting Ensemble", vote_pipe)]:
+    scores = cross_validate(pipe, X, y, cv=cv, scoring=scoring, n_jobs=1)
+    print(f"\n{name}")
+    for metric in scoring:
+        print(f"{metric}: {scores['test_' + metric].mean():.4f}")
+
+
+pred = cross_val_predict(vote_pipe, X, y, cv=cv, method="predict", n_jobs=1)
+proba = cross_val_predict(vote_pipe, X, y, cv=cv, method="predict_proba", n_jobs=1)[:, 1]
+
+print("\nClassification Report:")
+print(classification_report(y, pred, target_names=le.classes_))
+
+print("ROC-AUC:", roc_auc_score(y, proba))
+print("Confusion Matrix:")
+print(confusion_matrix(y, pred))
+
+
+vote_pipe.fit(X, y)
+
+vt = vote_pipe.named_steps["var"]
+selected_after_var = X.columns[vt.get_support()]
+
+sel = vote_pipe.named_steps["sel"]
+selected_cols = selected_after_var[sel.get_support()]
+
+rf_est = vote_pipe.named_steps["model"].named_estimators_["rf"]
+
+importance_df = pd.DataFrame({
+    "Feature": selected_cols[:len(rf_est.feature_importances_)],
+    "Importance": rf_est.feature_importances_
+}).sort_values(by="Importance", ascending=False)
+
+print("\nTop 20 Selected Features:")
+print(importance_df.head(20))
+
+importance_df.to_csv("selected_feature_importance.csv", index=False)
